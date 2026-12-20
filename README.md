@@ -5,7 +5,9 @@ and a deadline in one transaction. Donations sit in the smart contract — not i
 the creator's wallet. If the goal is met by the deadline, the creator withdraws.
 If it falls short, every donor claims their own refund.
 
-Public site: _filled in after deploy — `https://...vercel.app`_
+Live site: https://urunan-web3.vercel.app  
+API: https://urunan-web3-be.vercel.app/health  
+Contract (Sepolia): [`0x1045d550fdF7d4DdD7198aAea7c110e9919eA26A`](https://sepolia.etherscan.io/address/0x1045d550fdF7d4DdD7198aAea7c110e9919eA26A)
 
 ## Why it's interesting
 
