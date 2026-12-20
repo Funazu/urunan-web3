@@ -1,0 +1,30 @@
+# artefak build Foundry
+out/
+cache/
+broadcast/
+
+# dependensi & build frontend
+node_modules/
+web/node_modules/
+web/.next/
+web/out/
+web/build/
+api/node_modules/
+api/dist/
+
+# env: isi sendiri dari .env.example
+.env
+.env.*
+!.env.example
+web/.env.local
+web/.env
+api/.env
+
+# vercel
+.vercel
+web/.vercel
+
+# OS & editor
+.DS_Store
+*.log
+*.tsbuildinfo
