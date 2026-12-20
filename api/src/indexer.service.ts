@@ -1,11 +1,14 @@
-import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
-import { createPublicClient, decodeEventLog, http, type PublicClient } from "viem";
+import { Inject, Injectable, Logger } from "@nestjs/common";
+import type { PoolClient } from "pg";
+import { createPublicClient, decodeEventLog, http } from "viem";
 import { sepolia } from "viem/chains";
 import { DbService } from "./db.service";
 import { URUNAN_ABI } from "./abi";
 
 const BATCH_SIZE = 5000n;
 const REORG_REWIND = 10n;
+/// Postgres advisory lock id: only one instance indexes at a time.
+const SYNC_LOCK_ID = 84201337;
 
 interface CampaignRow {
   id: string;
@@ -52,7 +55,7 @@ interface RefundRow {
 }
 
 @Injectable()
-export class IndexerService implements OnModuleInit, OnModuleDestroy {
+export class IndexerService {
   private readonly logger = new Logger(IndexerService.name);
   private readonly address = process.env.URUNAN_ADDRESS as `0x${string}`;
   private readonly startBlock = BigInt(process.env.START_BLOCK ?? "0");
@@ -61,39 +64,59 @@ export class IndexerService implements OnModuleInit, OnModuleDestroy {
     transport: http(process.env.RPC_URL ?? "https://ethereum-sepolia-rpc.publicnode.com"),
   });
 
-  private timer?: NodeJS.Timeout;
-  private syncing = false;
+  private inflight: Promise<void> | null = null;
   latestChainBlock: bigint | null = null;
   lastError: string | null = null;
 
   constructor(@Inject(DbService) private readonly db: DbService) {}
 
-  onModuleInit() {
+  /// Sync on demand: called at the start of every API request. Serverless
+  /// functions have no long-lived process, so there is no background loop —
+  /// the response never goes out before the index is caught up to chain head.
+  async syncOnRequest() {
     if (!this.address) {
       this.lastError = "URUNAN_ADDRESS belum diisi";
-      this.logger.error(this.lastError);
       return;
     }
-    void this.tick();
-    this.timer = setInterval(() => void this.tick(), 4000);
+    // Same instance: concurrent requests share the in-flight sync and wait.
+    if (this.inflight) return this.inflight;
+    this.inflight = this.lockedSync().finally(() => {
+      this.inflight = null;
+    });
+    return this.inflight;
   }
 
-  onModuleDestroy() {
-    if (this.timer) clearInterval(this.timer);
-  }
-
-  async tick() {
-    if (this.syncing) return;
-    this.syncing = true;
+  private async lockedSync() {
+    let lockClient: PoolClient | null = null;
     try {
-      await this.syncOnce();
-      this.lastError = null;
+      lockClient = await this.db.pool.connect();
+      // Different instances: wait briefly for the Postgres advisory lock so
+      // this request still returns fresh data after the other one finishes.
+      let locked = false;
+      for (let attempt = 0; attempt < 10; attempt++) {
+        const res = await lockClient.query<{ ok: boolean }>(
+          "SELECT pg_try_advisory_lock($1) AS ok",
+          [SYNC_LOCK_ID]
+        );
+        if (res.rows[0]?.ok) {
+          locked = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      if (!locked) return;
+      try {
+        await this.syncOnce();
+        this.lastError = null;
+      } finally {
+        await lockClient.query("SELECT pg_advisory_unlock($1)", [SYNC_LOCK_ID]);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.lastError = msg;
       this.logger.error(`Sync failed: ${msg}`);
     } finally {
-      this.syncing = false;
+      lockClient?.release();
     }
   }
 

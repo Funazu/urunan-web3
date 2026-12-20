@@ -76,6 +76,13 @@ head lags behind `eth_blockNumber`, inserts idempotently (`ON CONFLICT DO
 NOTHING` on `(tx_hash, log_index)`), and rewinds 10 blocks if the stored block
 hash no longer matches the chain. Wei amounts are stored as `numeric(78,0)`.
 
+**Sync on demand.** Every API request runs an incremental sync before querying
+Postgres, so there is no background worker or cron. Concurrent requests on one
+instance share the in-flight sync; across serverless instances a Postgres
+advisory lock (`pg_try_advisory_lock`) lets only one index at a time and makes
+the others wait briefly, so responses never go out behind chain head. That is
+what lets the API run as a Vercel serverless function.
+
 ## Repo layout
 
 ```
@@ -140,16 +147,55 @@ npm run dev -- -p 3100                    # http://localhost:3100
 It writes `deployments/sepolia.json`, updates `api/.env` (address, start block,
 Sepolia RPC) and `web/.env.local`.
 
-## Production notes
+## Deploy (Sepolia + Neon + Vercel)
 
-- Run the API as a long-lived Node process (`cd api && npm install && npm run start`)
-  against a hosted Postgres. Set `DATABASE_URL`, `RPC_URL`, `URUNAN_ADDRESS`,
-  `START_BLOCK`. The schema in `api/schema.sql` is idempotent.
-- Deploy `web` to Vercel with `NEXT_PUBLIC_URUNAN_ADDRESS` and
-  `NEXT_PUBLIC_API_URL` pointing at the public API URL. `NEXT_PUBLIC_RPC_URL`
-  is optional; the default is the public Sepolia RPC.
-- The frontend reads wallet state after hydration and disables multicall
-  batching, so it works on any Sepolia RPC.
+Two Vercel projects point at the same GitHub repo, plus a free Neon Postgres.
+No credit card needed on any of them.
+
+### 1. Contract
+
+```bash
+./deploy.sh   # writes deployments/sepolia.json, api/.env, web/.env.local
+```
+
+### 2. Database (Neon)
+
+Create a project at neon.tech, copy the connection string (with
+`?sslmode=require`), then apply the schema once:
+
+```bash
+export DATABASE_URL="postgresql://...neon.tech/neondb?sslmode=require"
+docker run --rm -i postgres:17-alpine psql "$DATABASE_URL" -f - < api/schema.sql
+```
+
+### 3. API (Vercel project #1)
+
+Import the repo, set **Root Directory** to `api`, and add environment variables:
+
+| Variable | Value |
+|---|---|
+| `DATABASE_URL` | Neon connection string (pooled endpoint is fine) |
+| `RPC_URL` | `https://ethereum-sepolia-rpc.publicnode.com` |
+| `URUNAN_ADDRESS` | `address` from `deployments/sepolia.json` |
+| `START_BLOCK` | `block` from `deployments/sepolia.json` |
+
+`api/vercel.json` rewrites every path to the NestJS handler in
+`api/api/index.ts`, which restores the original path from the `__path` query
+param and reuses one warm Nest application per function instance. Check
+`https://<api-project>.vercel.app/health`.
+
+### 4. Web (Vercel project #2)
+
+Import the same repo, set **Root Directory** to `web`, and add:
+
+| Variable | Value |
+|---|---|
+| `NEXT_PUBLIC_URUNAN_ADDRESS` | `address` from `deployments/sepolia.json` |
+| `NEXT_PUBLIC_API_URL` | `https://<api-project>.vercel.app` |
+| `NEXT_PUBLIC_RPC_URL` | optional; defaults to the public Sepolia RPC |
+
+The frontend reads wallet state after hydration and disables multicall
+batching, so it works on any Sepolia RPC.
 
 ## Known limitations
 

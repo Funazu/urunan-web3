@@ -79,6 +79,7 @@ export class CampaignsController {
     @Query("limit") limitRaw?: string,
     @Query("offset") offsetRaw?: string
   ) {
+    await this.indexer.syncOnRequest();
     const status = ["active", "success", "failed"].includes(statusRaw ?? "")
       ? statusRaw
       : undefined;
@@ -147,6 +148,7 @@ export class CampaignsController {
 
   @Get("campaigns/:id")
   async detail(@Param("id") idRaw: string) {
+    await this.indexer.syncOnRequest();
     const id = idOrThrow(idRaw);
     const res = await this.db.pool.query<CampaignRow>(
       `WITH agg AS (
@@ -181,6 +183,7 @@ export class CampaignsController {
 
   @Get("campaigns/:id/donations")
   async donations(@Param("id") idRaw: string, @Query("limit") limitRaw?: string) {
+    await this.indexer.syncOnRequest();
     const id = idOrThrow(idRaw);
     const limit = clampInt(limitRaw, 30, 1, 100);
 
@@ -218,6 +221,7 @@ export class CampaignsController {
 
   @Get("health")
   async health() {
+    await this.indexer.syncOnRequest();
     const res = await this.db.pool.query<{ last_block: string }>(
       "SELECT last_block FROM indexer_state WHERE id = 1"
     );
